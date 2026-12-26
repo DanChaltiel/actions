@@ -1,35 +1,82 @@
-# bumb-dev-version
- 
-This action increments the dev version of an R package in DESCRIPTION:
+# bump-dev-version
 
-- Installing [desc](https://desc.r-lib.org/)
-- Update the dev version using `desc::desc_bump_version("dev")`
-- Commit the version change
-- Create the associated tag if `create-tag: true` is added
-- Update README.md if `update-readme: true` is added
+Increment the development version of an R package using [desc](https://desc.r-lib.org/), commit DESCRIPTION and optionally create a Git tag and update README.md.
 
-# Usage
+The action installs R and desc itself. It publishes only to the default branch of the checked-out repository and never force-pushes.
 
-Inputs available
+## Usage
 
-- `create-tag` - default `FALSE`. Whether a tag should be created to reference the new dev version.
-- `update-readme` - default `FALSE`. Whether the "Installation" section in README.md should be updated with the new version.
+~~~yaml
+permissions:
+  contents: write
 
-Note on `update-readme`: This job is quite basic and will append the new version to any quoted mention of the repository name. For example, it will transform `pak::pak("DanChaltiel/crosstable")` into `pak::pak("DanChaltiel/crosstable@v0.0.0.9000")`. While this is intended to occur only in the "Installation" section, it may unintentionally affect other parts of your content.
-
-Basic:
-```yaml
 steps:
-- name: Check out repository
-  uses: actions/checkout@v4
-  
-- name: Bump dev version
-  uses: DanChaltiel/actions/bump-dev-version@v3
-  with:
-    create-tag: 'true'
-    update-readme: 'true'
+  - uses: actions/checkout@v4
+    with:
+      ref: main # use your repository's default branch
+
+  - name: Bump dev version
+    id: bump
+    uses: DanChaltiel/actions/bump-dev-version@v4
+    with:
+      create-tag: 'true'
+      update-readme: 'true'
+
+  - name: Show result
+    run: echo "Version @{{ steps.bump.outputs.version }}, bumped @{{ steps.bump.outputs.bumped }}"
+~~~
+
+The example targets the future v4 branch; use v3 until v4 is published.
+
+### Inputs
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `create-tag` | `false` | Create the tag v<version> and publish it atomically with the commit. |
+| `update-readme` | `false` | Update matching quoted repository references in README.md. Requires create-tag: true. |
+
+Use the string values 'true' or 'false'. With update-readme enabled, README.md must exist and be tracked. With it disabled, README.md is never required or modified.
+
+For example, the following references to the current repository are updated:
+
+~~~r
+pak::pak("DanChaltiel/crosstable", upgrade = "never")
+remotes::install_github('DanChaltiel/crosstable@v0.9.0.9009')
+~~~
+
+Only a complete quoted repository name, optionally followed by a numeric v-version tag, is replaced. Other arguments, explicit branch/commit references (e.g. @main or @abc123), other repositories, encoding, and line endings are preserved. Matching references anywhere in the README are updated, not just those in the Installation section. A numeric version-like ref is treated as a tag. No match produces a warning.
+
+### Outputs
+
+| Output | Description |
+| --- | --- |
+| `version` | Resulting DESCRIPTION version. |
+| `sha` | Resulting commit SHA, including the existing SHA on a no-op. |
+| `bumped` | 'true' if published; 'false' if HEAD was already a bump commit. |
+
+The PKG_NEW_VERSION environment variable remains available for compatibility with v3.
+
+## Safety and retries
+
+- Check out the repository's named default branch with a clean index and working tree (including untracked, non-ignored files). The local HEAD must equal the remote HEAD; detached checkouts and stale commits are rejected.
+- The caller must provide credentials with contents: write and any required permission to push to the protected branch and create tags. The action does not bypass branch protection.
+- Use this action only for trusted, validated commits, not untrusted pull request code. The calling workflow is responsible for deciding when to publish. A concurrency group for publishing on the default branch is recommended.
+- HEAD commits marked Bump-Dev-Version: true, and the original v3 bump commit messages authored by github-actions[bot], are no-ops. This also covers reruns after a successful bump. A no-op does not add a missing tag or retroactively modify README.
+- Only DESCRIPTION and, if enabled, README.md are staged. The new commit and tag are pushed atomically if create-tag is true; no unrelated local tags are pushed. A conflicting remote change or tag causes the push to fail without partially publishing.
+- On a failed run, use a fresh checkout before retrying. Do not retry from the locally modified checkout.
+
+## Testing
+
+The integration tests execute the actual inline Bash and R steps from action.yaml against temporary local bare Git repositories. No GitHub token or remote GitHub writes are needed.
+
+```bash
+python -m pip install pyyaml
+Rscript -e 'install.packages("desc", repos = "https://cloud.r-project.org")'
+python bump-dev-version/tests/test_bump.py
 ```
 
-# Example
+The tests cover normal publication, no-op reruns, v3 compatibility, README rewriting, validation and rejected atomic pushes. The GitHub Actions test workflow also runs them on Ubuntu.
 
-[This workflow file](https://github.com/DanChaltiel/EDCimport/blob/main/.github/workflows/bump_dev_version.yaml) can be copied and adapted to your needs.
+## Existing caller
+
+See the [EDCimport workflow](https://github.com/DanChaltiel/EDCimport/blob/main/.github/workflows/bump_dev_version.yaml) for an example of a v3 caller.
