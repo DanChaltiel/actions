@@ -6,7 +6,10 @@ The action uses Bash, Git and Python 3 (standard library only). These are alread
 
 ## Usage
 
+Add the following to a job that runs after your package checks have passed:
+
 ~~~yaml
+runs-on: ubuntu-latest
 permissions:
   contents: write
 
@@ -26,13 +29,11 @@ steps:
     run: echo "Version ${{ steps.bump.outputs.version }}, bumped ${{ steps.bump.outputs.bumped }}"
 ~~~
 
-The example targets the future v4 branch; use v3 until v4 is published.
-
 ### Inputs
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `create-tag` | `false` | Create the tag v<version> and publish it atomically with the commit. |
+| `create-tag` | `false` | Create the tag `v<version>` and publish it atomically with the commit. |
 | `update-readme` | `false` | Update matching quoted repository references in README.md. Requires create-tag: true. |
 
 Use the string values 'true' or 'false'. With update-readme enabled, README.md must exist and be tracked. With it disabled, README.md is never required or modified.
@@ -61,7 +62,7 @@ A bump completes versions with fewer than three components using zeros and adds 
 - Check out the repository's named default branch with a clean index and working tree (including untracked, non-ignored files). The local HEAD must equal the remote HEAD; detached checkouts and stale commits are rejected.
 - The caller must provide credentials with contents: write and any required permission to push to the protected branch and create tags. The action does not bypass branch protection.
 - Use this action only for trusted, validated commits, not untrusted pull request code. The calling workflow is responsible for deciding when to publish. A concurrency group for publishing on the default branch is recommended.
-- HEAD commits marked Bump-Dev-Version: true are no-ops. Legacy v3 commits are not recognized, so the first v4 run may perform an extra bump. This also covers reruns after a successful bump. A no-op does not add a missing tag or retroactively modify README.
+- HEAD commits marked `Bump-Dev-Version: true` are no-ops, including reruns after a successful v4 bump. Legacy v3 commits are not recognized, so the first v4 run may perform an extra bump. A no-op does not add a missing tag or retroactively modify README.
 - Only DESCRIPTION and, if enabled, README.md are staged. The new commit and tag are pushed atomically if create-tag is true; no unrelated local tags are pushed. A conflicting remote change or tag causes the push to fail without partially publishing.
 - On a failed run, use a fresh checkout before retrying. Do not retry from the locally modified checkout.
 
@@ -73,7 +74,7 @@ The integration tests execute the actual Bash and Python scripts against tempora
 python3 bump-dev-version/tests/test_bump.py
 ```
 
-The tests cover development-version formats (including extra components), preservation of DESCRIPTION bytes, invalid version fields, bot identity, normal publication, no-op reruns, README rewriting, validation and rejected atomic pushes. The GitHub Actions test workflow also runs them on Ubuntu.
+The tests cover development-version formats (including extra components), preservation of DESCRIPTION bytes, invalid version fields, bot identity, normal publication, no-op reruns, README rewriting, validation and rejected atomic pushes. The GitHub Actions test workflow also runs them on Ubuntu for pull requests targeting v4.
 
 ## Existing caller
 

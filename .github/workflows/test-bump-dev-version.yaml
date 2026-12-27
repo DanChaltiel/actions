@@ -2,7 +2,7 @@ name: Test bump-dev-version
 
 on:
   pull_request:
-    branches: [v4-dev, v4]
+    branches: [v4]
     paths:
       - bump-dev-version/**
       - .github/workflows/test-bump-dev-version.yaml
