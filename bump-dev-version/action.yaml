@@ -5,6 +5,7 @@ branding:
   icon: hash
   color: green
 
+# Boolean options are strings in composite actions.
 inputs:
   create-tag:
     description: Create a tag for the new development version
@@ -13,6 +14,7 @@ inputs:
     description: Update quoted repository installation references in README.md (requires create-tag)
     default: 'false'
 
+# Expose the resulting version and publication status to callers.
 outputs:
   version:
     description: Resulting package version
@@ -27,6 +29,7 @@ outputs:
 runs:
   using: composite
   steps:
+    # Check the requested options and capture the current remote HEAD.
     - name: Validate inputs and repository
       id: check
       shell: bash
@@ -35,6 +38,7 @@ runs:
         UPDATE_README: ${{ inputs.update-readme }}
       run: bash "$GITHUB_ACTION_PATH/git_validate.sh"
 
+    # Compute the resulting version, modifying DESCRIPTION only when needed.
     - name: Resolve dev version
       id: version
       shell: bash
@@ -42,11 +46,15 @@ runs:
         SKIP_BUMP: ${{ steps.check.outputs.skip }}
       run: python3 "$GITHUB_ACTION_PATH/bump-version.py"
 
+    # Update installation references only when publishing a new tag.
     - name: Update README version
       if: steps.check.outputs.skip != 'true' && inputs.update-readme == 'true'
       shell: bash
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
       run: python3 "$GITHUB_ACTION_PATH/update-readme.py"
 
+    # Recheck HEAD and publish the changes, or return the existing commit.
     - name: Commit and publish version
       id: publish
       shell: bash
@@ -54,6 +62,7 @@ runs:
         SKIP_BUMP: ${{ steps.check.outputs.skip }}
         BRANCH: ${{ steps.check.outputs.branch }}
         EXPECTED_SHA: ${{ steps.check.outputs.sha }}
+        VERSION: ${{ steps.version.outputs.version }}
         CREATE_TAG: ${{ inputs.create-tag }}
         UPDATE_README: ${{ inputs.update-readme }}
       run: bash "$GITHUB_ACTION_PATH/git_publish.sh"

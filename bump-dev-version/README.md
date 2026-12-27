@@ -1,6 +1,6 @@
 # bump-dev-version
 
-Increment the development version of an R package using the same development-version increment rules as [desc](https://desc.r-lib.org/), commit DESCRIPTION and optionally create a Git tag and update README.md.
+Increment the development version of an R package, commit DESCRIPTION and optionally create a Git tag and update README.md.
 
 The action uses Bash, Git and Python 3 (standard library only). These are already available on GitHub-hosted Ubuntu runners; no R, Python setup step or package installation is required. Self-hosted runners must provide these tools. It publishes only to the default branch of the checked-out repository and never force-pushes.
 
@@ -54,14 +54,14 @@ Only a complete quoted repository name, optionally followed by a numeric v-versi
 | `sha` | Resulting commit SHA, including the existing SHA on a no-op. |
 | `bumped` | 'true' if published; 'false' if HEAD was already a bump commit. |
 
-The PKG_NEW_VERSION environment variable remains available for compatibility with v3. A bump adds `.9000` if the fourth version component is absent; otherwise it increments that component and zeroes any following components, matching desc's algorithm. DESCRIPTION must contain a single numeric Version field on one line; only its value is changed.
+A bump completes versions with fewer than three components using zeros and adds `.9000` if the fourth component is absent; otherwise it increments the last component. Callers migrating from v3 should use the `version` output instead of the former `PKG_NEW_VERSION` environment variable. DESCRIPTION must contain a single numeric Version field on one line; only its value is changed.
 
 ## Safety and retries
 
 - Check out the repository's named default branch with a clean index and working tree (including untracked, non-ignored files). The local HEAD must equal the remote HEAD; detached checkouts and stale commits are rejected.
 - The caller must provide credentials with contents: write and any required permission to push to the protected branch and create tags. The action does not bypass branch protection.
 - Use this action only for trusted, validated commits, not untrusted pull request code. The calling workflow is responsible for deciding when to publish. A concurrency group for publishing on the default branch is recommended.
-- HEAD commits marked Bump-Dev-Version: true, and the original v3 bump commit messages authored by github-actions[bot], are no-ops. This also covers reruns after a successful bump. A no-op does not add a missing tag or retroactively modify README.
+- HEAD commits marked Bump-Dev-Version: true are no-ops. Legacy v3 commits are not recognized, so the first v4 run may perform an extra bump. This also covers reruns after a successful bump. A no-op does not add a missing tag or retroactively modify README.
 - Only DESCRIPTION and, if enabled, README.md are staged. The new commit and tag are pushed atomically if create-tag is true; no unrelated local tags are pushed. A conflicting remote change or tag causes the push to fail without partially publishing.
 - On a failed run, use a fresh checkout before retrying. Do not retry from the locally modified checkout.
 
@@ -73,7 +73,7 @@ The integration tests execute the actual Bash and Python scripts against tempora
 python3 bump-dev-version/tests/test_bump.py
 ```
 
-The tests cover development-version formats (including extra components), preservation of DESCRIPTION bytes, invalid version fields, bot identity, normal publication, no-op reruns, v3 compatibility, README rewriting, validation and rejected atomic pushes. The GitHub Actions test workflow also runs them on Ubuntu.
+The tests cover development-version formats (including extra components), preservation of DESCRIPTION bytes, invalid version fields, bot identity, normal publication, no-op reruns, README rewriting, validation and rejected atomic pushes. The GitHub Actions test workflow also runs them on Ubuntu.
 
 ## Existing caller
 

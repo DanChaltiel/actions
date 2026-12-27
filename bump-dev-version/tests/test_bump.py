@@ -63,32 +63,29 @@ class Fixture:
 
     def step(self, name, env, check=True):
         output = self.path / "output"
-        envfile = self.path / "env"
         output.write_text("", encoding="utf-8")
-        envfile.write_text("", encoding="utf-8")
-        env = dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_ENV=str(envfile), **env)
+        env = dict(os.environ, GITHUB_OUTPUT=str(output), **env)
         interpreter, script = STEPS[name]
         result = run(interpreter, str(ACTION / script), cwd=self.work, env=env, check=False)
         if check and result.returncode:
             raise AssertionError(name + " failed:\n" + result.stdout)
         values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-        exported = dict(line.split("=", 1) for line in envfile.read_text().splitlines())
-        return result, values, exported
+        return result, values
 
     def prepare(self, tag="false", readme="false"):
         env = dict(CREATE_TAG=tag, UPDATE_README=readme, GITHUB_REPOSITORY=REPO)
-        _, preflight, _ = self.step("Validate inputs and repository", env)
+        _, preflight = self.step("Validate inputs and repository", env)
         env.update(SKIP_BUMP=preflight["skip"], BRANCH=preflight["branch"],
                    EXPECTED_SHA=preflight["sha"])
-        _, version, exported = self.step("Resolve dev version", env)
-        env.update(exported)
+        _, version = self.step("Resolve dev version", env)
+        env["VERSION"] = version["version"]
         if preflight["skip"] == "false" and readme == "true":
             self.step("Update README version", env)
         return env, version["version"]
 
     def bump(self, tag="false", readme="false"):
         env, version = self.prepare(tag, readme)
-        _, published, _ = self.step("Commit and publish version", env)
+        _, published = self.step("Commit and publish version", env)
         return dict(version=version, **published)
 
 
@@ -99,7 +96,7 @@ class TestBump(unittest.TestCase):
         return Fixture(directory.name, readme, branch)
 
     def assert_rejected(self, fixture, tag="false", readme="false", message=None):
-        result, _, _ = fixture.step(
+        result, _ = fixture.step(
             "Validate inputs and repository",
             dict(CREATE_TAG=tag, UPDATE_README=readme),
             check=False,
@@ -147,18 +144,6 @@ class TestBump(unittest.TestCase):
         f.git("push", "origin", f.branch)
         self.assertEqual(f.bump()["version"], "0.1.0.9002")
 
-    def test_v3_bump_messages(self):
-        for subject in ("Update dev version (Github Actions)",
-                        "Update dev version to v0.1.0.9000 (Github Actions)"):
-            with self.subTest(subject=subject):
-                f = self.fixture()
-                f.git("-c", "user.name=github-actions[bot]", "commit",
-                      "--allow-empty", "-m", subject, "-m", "[skip ci]")
-                f.git("push", "origin", f.branch)
-                self.assertEqual(f.bump(), {
-                    "version": INITIAL, "sha": f.remote_sha(), "bumped": "false",
-                })
-
     def test_readme_no_match_and_disabled(self):
         for enabled in ("true", "false"):
             f = self.fixture(b'"other/repo"')
@@ -200,7 +185,7 @@ class TestBump(unittest.TestCase):
             "commit", "--allow-empty", "-m", "Concurrent commit", cwd=other)
         run("git", "push", "origin", f.branch, cwd=other)
         current = f.remote_sha()
-        result, _, _ = f.step("Commit and publish version", env, check=False)
+        result, _ = f.step("Commit and publish version", env, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Branch advanced", result.stdout)
         self.assertEqual(f.remote_sha(), current)
@@ -208,14 +193,13 @@ class TestBump(unittest.TestCase):
         self.assert_rejected(f, message="does not match origin HEAD")
 
     def test_version_formats_and_preserved_bytes(self):
-        # Expected values follow desc's development-version algorithm.
         cases = {
             "1.2": "1.2.0.9000",
             "1.2.3": "1.2.3.9000",
             "1.2-3": "1.2.3.9000",
             "1.2.3.42": "1.2.3.43",
             "1.2.3.9999": "1.2.3.10000",
-            "1.2.3.9000.5.7": "1.2.3.9001.0.0",
+            "1.2.3.9000.5.7": "1.2.3.9000.5.8",
             "01.02.003": "1.2.3.9000",
         }
         f = self.fixture()
@@ -225,17 +209,15 @@ class TestBump(unittest.TestCase):
                 suffix = b" \t\r\nDescription: Caf\xc3\xa9\n Version: not a field"
                 content = prefix + old.encode("ascii") + suffix
                 f.description.write_bytes(content)
-                result, values, exported = f.step("Resolve dev version", {"SKIP_BUMP": "false"})
+                result, values = f.step("Resolve dev version", {"SKIP_BUMP": "false"})
                 self.assertEqual(values["version"], new)
-                self.assertEqual(exported["PKG_NEW_VERSION"], new)
                 self.assertIn(f"Bumping version: {old} -> {new}", result.stdout)
                 self.assertEqual(f.description.read_bytes(), prefix + new.encode("ascii") + suffix)
 
-                result, values, exported = f.step("Resolve dev version", {"SKIP_BUMP": "true"})
+                result, values = f.step("Resolve dev version", {"SKIP_BUMP": "true"})
                 self.assertIn(f"Keeping existing version: {new}", result.stdout)
                 self.assertNotIn("Bumping version", result.stdout)
                 self.assertEqual(values["version"], new)
-                self.assertEqual(exported["PKG_NEW_VERSION"], new)
                 self.assertEqual(f.description.read_bytes(), prefix + new.encode("ascii") + suffix)
 
     def test_invalid_description_version(self):
@@ -248,19 +230,18 @@ class TestBump(unittest.TestCase):
         ):
             with self.subTest(content=content):
                 f.description.write_bytes(content)
-                result, values, exported = f.step(
+                result, values = f.step(
                     "Resolve dev version", {"SKIP_BUMP": "false"}, check=False
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(values, {})
-                self.assertEqual(exported, {})
                 self.assertEqual(f.description.read_bytes(), content)
 
     def test_conflicting_remote_tag_is_atomic(self):
         f = self.fixture()
         f.remote_git("tag", "v" + NEXT, f.initial_sha)
         env, _ = f.prepare("true")
-        result, _, _ = f.step("Commit and publish version", env, check=False)
+        result, _ = f.step("Commit and publish version", env, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(f.remote_sha(), f.initial_sha)
         self.assertEqual(f.remote_git("rev-parse", "v" + NEXT).stdout.strip(), f.initial_sha)
