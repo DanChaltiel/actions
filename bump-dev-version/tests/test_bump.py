@@ -1,18 +1,17 @@
-"""Exercise the actual inline action steps with real R and local Git remotes."""
+"""Exercise the action scripts against temporary local Git remotes."""
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
-import yaml
-
-
-ACTION = Path(__file__).resolve().parents[1] / "action.yaml"
+ACTION = Path(__file__).resolve().parents[1]
 STEPS = {
-    step["name"]: step["run"]
-    for step in yaml.safe_load(ACTION.read_text(encoding="utf-8"))["runs"]["steps"]
-    if "run" in step
+    "Validate inputs and repository": ("bash", "git_validate.sh"),
+    "Resolve dev version": (sys.executable, "bump-version.py"),
+    "Update README version": (sys.executable, "update-readme.py"),
+    "Commit and publish version": ("bash", "git_publish.sh"),
 }
 REPO = "example/my.pkg"
 INITIAL = "0.1.0.9000"
@@ -68,11 +67,8 @@ class Fixture:
         output.write_text("", encoding="utf-8")
         envfile.write_text("", encoding="utf-8")
         env = dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_ENV=str(envfile), **env)
-        script = self.path / ("step.R" if name in (
-            "Increment dev version", "Update README version") else "step.sh")
-        script.write_text(STEPS[name], encoding="utf-8")
-        cmd = ("Rscript", "--vanilla") if script.suffix == ".R" else ("bash", "-eo", "pipefail")
-        result = run(*cmd, str(script), cwd=self.work, env=env, check=False)
+        interpreter, script = STEPS[name]
+        result = run(interpreter, str(ACTION / script), cwd=self.work, env=env, check=False)
         if check and result.returncode:
             raise AssertionError(name + " failed:\n" + result.stdout)
         values = dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -84,7 +80,7 @@ class Fixture:
         _, preflight, _ = self.step("Validate inputs and repository", env)
         env.update(SKIP_BUMP=preflight["skip"], BRANCH=preflight["branch"],
                    EXPECTED_SHA=preflight["sha"])
-        _, version, exported = self.step("Increment dev version", env)
+        _, version, exported = self.step("Resolve dev version", env)
         env.update(exported)
         if preflight["skip"] == "false" and readme == "true":
             self.step("Update README version", env)
@@ -127,6 +123,8 @@ class TestBump(unittest.TestCase):
         self.assertEqual(published["version"], NEXT)
         self.assertEqual(published["bumped"], "true")
         self.assertEqual(published["sha"], f.remote_sha())
+        self.assertEqual(f.git("log", "-1", "--format=%ae").stdout.strip(),
+                         "41898282+github-actions[bot]@users.noreply.github.com")
         self.assertEqual(f.remote_git("tag").stdout.splitlines(), ["v" + NEXT])
         self.assertEqual(f.remote_git("rev-parse", "v" + NEXT).stdout.strip(), published["sha"])
         expected = old.replace(b'"example/my.pkg"', b'"example/my.pkg@v0.1.0.9001"')
@@ -208,6 +206,55 @@ class TestBump(unittest.TestCase):
         self.assertEqual(f.remote_sha(), current)
         f.git("reset", "--hard", "HEAD")
         self.assert_rejected(f, message="does not match origin HEAD")
+
+    def test_version_formats_and_preserved_bytes(self):
+        # Expected values follow desc's development-version algorithm.
+        cases = {
+            "1.2": "1.2.0.9000",
+            "1.2.3": "1.2.3.9000",
+            "1.2-3": "1.2.3.9000",
+            "1.2.3.42": "1.2.3.43",
+            "1.2.3.9999": "1.2.3.10000",
+            "1.2.3.9000.5.7": "1.2.3.9001.0.0",
+            "01.02.003": "1.2.3.9000",
+        }
+        f = self.fixture()
+        for old, new in cases.items():
+            with self.subTest(version=old):
+                prefix = b"Package: example\r\nVersion:\t "
+                suffix = b" \t\r\nDescription: Caf\xc3\xa9\n Version: not a field"
+                content = prefix + old.encode("ascii") + suffix
+                f.description.write_bytes(content)
+                result, values, exported = f.step("Resolve dev version", {"SKIP_BUMP": "false"})
+                self.assertEqual(values["version"], new)
+                self.assertEqual(exported["PKG_NEW_VERSION"], new)
+                self.assertIn(f"Bumping version: {old} -> {new}", result.stdout)
+                self.assertEqual(f.description.read_bytes(), prefix + new.encode("ascii") + suffix)
+
+                result, values, exported = f.step("Resolve dev version", {"SKIP_BUMP": "true"})
+                self.assertIn(f"Keeping existing version: {new}", result.stdout)
+                self.assertNotIn("Bumping version", result.stdout)
+                self.assertEqual(values["version"], new)
+                self.assertEqual(exported["PKG_NEW_VERSION"], new)
+                self.assertEqual(f.description.read_bytes(), prefix + new.encode("ascii") + suffix)
+
+    def test_invalid_description_version(self):
+        f = self.fixture()
+        for content in (
+            b"Package: example\n",
+            b"Version: nonsense\n",
+            b"Version: 1.2\nVersion: 2.3\n",
+            b"Version: 1.2\nVersion: invalid\n",
+        ):
+            with self.subTest(content=content):
+                f.description.write_bytes(content)
+                result, values, exported = f.step(
+                    "Resolve dev version", {"SKIP_BUMP": "false"}, check=False
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(values, {})
+                self.assertEqual(exported, {})
+                self.assertEqual(f.description.read_bytes(), content)
 
     def test_conflicting_remote_tag_is_atomic(self):
         f = self.fixture()

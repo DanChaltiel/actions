@@ -1,8 +1,8 @@
 # bump-dev-version
 
-Increment the development version of an R package using [desc](https://desc.r-lib.org/), commit DESCRIPTION and optionally create a Git tag and update README.md.
+Increment the development version of an R package using the same development-version increment rules as [desc](https://desc.r-lib.org/), commit DESCRIPTION and optionally create a Git tag and update README.md.
 
-The action installs R and desc itself. It publishes only to the default branch of the checked-out repository and never force-pushes.
+The action uses Bash, Git and Python 3 (standard library only). These are already available on GitHub-hosted Ubuntu runners; no R, Python setup step or package installation is required. Self-hosted runners must provide these tools. It publishes only to the default branch of the checked-out repository and never force-pushes.
 
 ## Usage
 
@@ -23,7 +23,7 @@ steps:
       update-readme: 'true'
 
   - name: Show result
-    run: echo "Version @{{ steps.bump.outputs.version }}, bumped @{{ steps.bump.outputs.bumped }}"
+    run: echo "Version ${{ steps.bump.outputs.version }}, bumped ${{ steps.bump.outputs.bumped }}"
 ~~~
 
 The example targets the future v4 branch; use v3 until v4 is published.
@@ -54,7 +54,7 @@ Only a complete quoted repository name, optionally followed by a numeric v-versi
 | `sha` | Resulting commit SHA, including the existing SHA on a no-op. |
 | `bumped` | 'true' if published; 'false' if HEAD was already a bump commit. |
 
-The PKG_NEW_VERSION environment variable remains available for compatibility with v3.
+The PKG_NEW_VERSION environment variable remains available for compatibility with v3. A bump adds `.9000` if the fourth version component is absent; otherwise it increments that component and zeroes any following components, matching desc's algorithm. DESCRIPTION must contain a single numeric Version field on one line; only its value is changed.
 
 ## Safety and retries
 
@@ -67,15 +67,13 @@ The PKG_NEW_VERSION environment variable remains available for compatibility wit
 
 ## Testing
 
-The integration tests execute the actual inline Bash and R steps from action.yaml against temporary local bare Git repositories. No GitHub token or remote GitHub writes are needed.
+The integration tests execute the actual Bash and Python scripts against temporary local bare Git repositories. No GitHub token or remote GitHub writes are needed.
 
 ```bash
-python -m pip install pyyaml
-Rscript -e 'install.packages("desc", repos = "https://cloud.r-project.org")'
-python bump-dev-version/tests/test_bump.py
+python3 bump-dev-version/tests/test_bump.py
 ```
 
-The tests cover normal publication, no-op reruns, v3 compatibility, README rewriting, validation and rejected atomic pushes. The GitHub Actions test workflow also runs them on Ubuntu.
+The tests cover development-version formats (including extra components), preservation of DESCRIPTION bytes, invalid version fields, bot identity, normal publication, no-op reruns, v3 compatibility, README rewriting, validation and rejected atomic pushes. The GitHub Actions test workflow also runs them on Ubuntu.
 
 ## Existing caller
 

@@ -33,97 +33,19 @@ runs:
       env:
         CREATE_TAG: ${{ inputs.create-tag }}
         UPDATE_README: ${{ inputs.update-readme }}
-      run: |
-        fail() { echo "::error::$*" >&2; exit 1; }
+      run: bash "$GITHUB_ACTION_PATH/git_validate.sh"
 
-        case "$CREATE_TAG" in true|false) ;; *) fail "create-tag must be true or false";; esac
-        case "$UPDATE_README" in true|false) ;; *) fail "update-readme must be true or false";; esac
-        if [ "$UPDATE_README" = true ] && [ "$CREATE_TAG" != true ]; then
-          fail "update-readme requires create-tag: true"
-        fi
-
-        [ -z "$(git rev-parse --show-prefix)" ] || fail "Run from the repository root"
-        branch=$(git symbolic-ref --quiet --short HEAD) || fail "Check out a named branch, not a detached HEAD"
-        remote_head=$(git ls-remote --symref origin HEAD)
-        default_branch=$(echo "$remote_head" | awk '$1 == "ref:" && $3 == "HEAD" { sub(/^refs\/heads\//, "", $2); print $2 }')
-        remote_sha=$(echo "$remote_head" | awk '$2 == "HEAD" && $1 != "ref:" { print $1 }')
-        [ -n "$default_branch" ] || fail "Cannot determine the default branch of origin"
-        [ "$branch" = "$default_branch" ] || fail "Expected default branch $default_branch, found $branch"
-        [ "$(git rev-parse HEAD)" = "$remote_sha" ] || fail "Local HEAD does not match origin HEAD"
-        [ -z "$(git status --porcelain --untracked-files=all)" ] || fail "Working tree and index must be clean"
-        git ls-files --error-unmatch DESCRIPTION >/dev/null || fail "DESCRIPTION must be tracked"
-        [ -f DESCRIPTION ] || fail "DESCRIPTION is missing"
-        if [ "$UPDATE_README" = true ]; then
-          git ls-files --error-unmatch README.md >/dev/null || fail "README.md must be tracked"
-          [ -f README.md ] || fail "README.md is missing"
-        fi
-
-        skip=false
-        if git log -1 --format=%B | git interpret-trailers --parse | grep -Fxq 'Bump-Dev-Version: true'; then
-          skip=true
-        elif [ "$(git log -1 --format=%an)" = 'github-actions[bot]' ] &&
-             git log -1 --format=%s | grep -Eq '^Update dev version( to v[0-9]+([.-][0-9]+)+)? \(Github Actions\)$'; then
-          # Recognize existing v3 bump commits as well.
-          skip=true
-        fi
-
-        if [ "$skip" = true ]; then
-          echo "::notice::HEAD is already a version bump; leaving it unchanged."
-        fi
-        echo "skip=$skip" >> "$GITHUB_OUTPUT"
-        echo "branch=$branch" >> "$GITHUB_OUTPUT"
-        echo "sha=$remote_sha" >> "$GITHUB_OUTPUT"
-
-    - name: Set up R
-      uses: r-lib/actions/setup-r@v2
-
-    - name: Install desc
-      uses: r-lib/actions/setup-r-dependencies@v2
-      with:
-        packages: any::desc
-        install-pandoc: 'false'
-        install-quarto: 'false'
-
-    - name: Increment dev version
+    - name: Resolve dev version
       id: version
-      shell: Rscript {0}
+      shell: bash
       env:
         SKIP_BUMP: ${{ steps.check.outputs.skip }}
-      run: |
-        if (Sys.getenv("SKIP_BUMP") != "true") {
-          invisible(desc::desc_bump_version("dev"))
-        }
-        version = as.character(desc::desc_get_version())
-        cat("version=", version, "\n", sep = "",
-            file = Sys.getenv("GITHUB_OUTPUT"), append = TRUE)
-        cat("PKG_NEW_VERSION=", version, "\n", sep = "",
-            file = Sys.getenv("GITHUB_ENV"), append = TRUE)
-        message("Package version: ", version)
+      run: python3 "$GITHUB_ACTION_PATH/bump-version.py"
 
     - name: Update README version
       if: steps.check.outputs.skip != 'true' && inputs.update-readme == 'true'
-      shell: Rscript {0}
-      run: |
-        repo = Sys.getenv("GITHUB_REPOSITORY")
-        version = Sys.getenv("PKG_NEW_VERSION")
-        if (!nzchar(repo)) stop("GITHUB_REPOSITORY is missing")
-
-        # Match only a complete quoted repository or numeric version tag.
-        pattern = paste0("(['\"])", "\\Q", repo, "\\E",
-                         "(?:@v[0-9]+(?:[.-][0-9]+)+)?\\1")
-        replacement = paste0("\\1", repo, "@v", version, "\\1")
-
-        # Work with bytes to preserve encoding, line endings and the final newline.
-        bytes = readBin("README.md", "raw", file.info("README.md")$size)
-        old = rawToChar(bytes)
-        if (!grepl(pattern, old, perl = TRUE, useBytes = TRUE)) {
-          message("::warning::No matching repository installation reference in README.md")
-        } else {
-          new = gsub(pattern, replacement, old, perl = TRUE, useBytes = TRUE)
-          if (!identical(old, new)) {
-            writeBin(charToRaw(new), "README.md")
-          }
-        }
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/update-readme.py"
 
     - name: Commit and publish version
       id: publish
@@ -134,41 +56,4 @@ runs:
         EXPECTED_SHA: ${{ steps.check.outputs.sha }}
         CREATE_TAG: ${{ inputs.create-tag }}
         UPDATE_README: ${{ inputs.update-readme }}
-      run: |
-        fail() { echo "::error::$*" >&2; exit 1; }
-
-        remote_sha=$(git ls-remote --exit-code origin "refs/heads/$BRANCH" | cut -f1)
-        [ "$(git rev-parse HEAD)" = "$EXPECTED_SHA" ] && [ "$remote_sha" = "$EXPECTED_SHA" ] ||
-          fail "Branch advanced during the action; refusing to publish"
-        [ "$(git symbolic-ref --quiet --short HEAD)" = "$BRANCH" ] || fail "Checked-out branch changed"
-
-        if [ "$SKIP_BUMP" = true ]; then
-          echo "sha=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
-          echo "bumped=false" >> "$GITHUB_OUTPUT"
-          exit 0
-        fi
-
-        git diff --cached --quiet || fail "Unexpected staged changes"
-        git add -- DESCRIPTION
-        if [ "$UPDATE_README" = true ]; then
-          git add -- README.md
-        fi
-        git diff --cached --quiet -- DESCRIPTION && fail "DESCRIPTION version did not change"
-
-        tag="v$PKG_NEW_VERSION"
-        git -c user.email=github-actions[bot]@users.noreply.github.com \
-            -c user.name=github-actions[bot] commit \
-            -m "Update dev version to $tag (GitHub Actions)" \
-            -m "[skip ci]" \
-            -m "Bump-Dev-Version: true"
-
-        # Publish only the intended branch and tag, without force or partial updates.
-        if [ "$CREATE_TAG" = true ]; then
-          git tag "$tag"
-          git push --atomic origin "HEAD:refs/heads/$BRANCH" "refs/tags/$tag:refs/tags/$tag"
-        else
-          git push origin "HEAD:refs/heads/$BRANCH"
-        fi
-
-        echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-        echo "bumped=true" >> "$GITHUB_OUTPUT"
+      run: bash "$GITHUB_ACTION_PATH/git_publish.sh"
