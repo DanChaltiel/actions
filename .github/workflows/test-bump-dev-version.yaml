@@ -1,0 +1,20 @@
+name: Test bump-dev-version
+
+on:
+  pull_request:
+    branches: [v4-dev, v4]
+    paths:
+      - bump-dev-version/**
+      - .github/workflows/test-bump-dev-version.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test against local Git remotes
+        run: python3 bump-dev-version/tests/test_bump.py
