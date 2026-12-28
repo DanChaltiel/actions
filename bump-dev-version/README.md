@@ -57,6 +57,64 @@ Only a complete quoted repository name, optionally followed by a numeric v-versi
 
 A bump completes versions with fewer than three components using zeros and adds `.9000` if the fourth component is absent; otherwise it increments the last component. Callers migrating from v3 should use the `version` output instead of the former `PKG_NEW_VERSION` environment variable. DESCRIPTION must contain a single numeric Version field on one line; only its value is changed.
 
+## Optional: build a pkgdown site after the bump
+
+Use the `sha` output to build the site from the exact resulting commit, rather than checking out the latest state of the default branch. For example, expose the action's SHA as a job output and pass it to a reusable pkgdown workflow:
+
+~~~yaml
+jobs:
+  update_version:
+    # Run only after successful checks of the intended default-branch commit.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.bump.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Bump dev version
+        id: bump
+        uses: DanChaltiel/actions/bump-dev-version@v4
+        with:
+          create-tag: 'true'
+          update-readme: 'true'
+
+  pkgdown:
+    needs: update_version
+    if: needs.update_version.outputs.sha != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/pkgdown.yaml
+    with:
+      sha: ${{ needs.update_version.outputs.sha }}
+~~~
+
+In `.github/workflows/pkgdown.yaml`, declare the SHA input and use it in the checkout step of your existing pkgdown job:
+
+~~~yaml
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+
+jobs:
+  pkgdown:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+      # Continue with your existing pkgdown setup, build and deployment.
+~~~
+
+The `sha` output is also available when HEAD has already been bumped, allowing the site to be rebuilt without incrementing the version again. If you only want to build after a new bump, expose the `bumped` output at job level and use it in the downstream job condition.
+
+For automated publication, verify that the checked-out commit is still the validated default-branch commit before invoking the bump action. Before deploying the site, check that its SHA still matches the remote default branch to avoid publishing stale documentation. The snippets above illustrate SHA propagation, not a complete publication workflow. See [crosstable's workflows](https://github.com/DanChaltiel/crosstable/tree/main/.github/workflows) for a package-specific example once migrated to v4.
+
 ## Safety and retries
 
 - Check out the repository's named default branch with a clean index and working tree (including untracked, non-ignored files). The local HEAD must equal the remote HEAD; detached checkouts and stale commits are rejected.
